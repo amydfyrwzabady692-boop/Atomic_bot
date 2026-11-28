@@ -221,8 +221,11 @@ def _delivery_preflight(order_id, force=True):
             return False, error or 'موجودی این بسته کافی نیست.', cost, balance
         return True, None, cost, balance
     for info in get_gem_infos_for_order(order_id):
-        (_info_id, _pkg_id, _uid, _name, auto_deliver,
-         catalogue, _g2_id, amount, _g2_status) = info
+        # info_id, pkg_id, uid, name, auto_deliver, catalogue, g2_id, amount,
+        # g2_status[, purchase_type, plan_type]
+        auto_deliver = info[4]
+        catalogue = info[5]
+        amount = info[7]
         if not auto_deliver:
             continue
         available, cost, balance, error = g2bulk.can_fulfill(
