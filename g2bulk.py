@@ -14,13 +14,8 @@ from decimal import Decimal, InvalidOperation
 
 BASE_URL = 'https://api.g2bulk.com/v1'
 G2BULK_ME_AMOUNTS = (110, 231, 583, 1188, 2420)
+# لول‌آپ با ایدی از فروش برداشته شده؛ فقط جم عددی / عضویت / بویاه.
 G2BULK_ME_CATALOGUE_NAMES = (
-    'Level Up Package - Level 6',
-    'Level Up Package - Level 10',
-    'Level Up Package - Level 15',
-    'Level Up Package - Level 20',
-    'Level Up Package - Level 25',
-    'Level Up Package - Level 30',
     '110',
     '231',
     'Weekly Membership',

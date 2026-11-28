@@ -138,12 +138,13 @@ _GEM_COLS = (
 
 
 def get_gems_by_id():
-    """همه بسته‌های فعال و موجود جم با آیدی که مدیر ساخته است."""
+    """بسته‌های فعال جم با آیدی — بدون لول‌آپ (از فروش برداشته شده)."""
     sql = (
         f'SELECT {_GEM_COLS} FROM "GemPackages" '
         'WHERE "IsActive"=true AND "IsAvailable"=true '
         'AND "PurchaseType"=\'by_id\' '
-        'AND "PlanType" IN (\'once\', \'levelup\') '
+        'AND "PlanType"=\'once\' '
+        'AND COALESCE("G2BulkCatalogueName",\'\') NOT ILIKE \'Level Up Package%\' '
         'ORDER BY "SortOrder", "Id"'
     )
     try:
@@ -296,7 +297,9 @@ def create_gem_order_atomic(user_db_id, gem_package_id, expected_price, *,
                 'SELECT "Title","Price","Stock",COALESCE("AutoDeliver",false) '
                 'FROM "GemPackages" WHERE "Id"=%s AND "IsActive"=true '
                 'AND "IsAvailable"=true AND "PurchaseType"=\'by_id\' '
-                'AND "PlanType"=\'once\' FOR UPDATE',
+                'AND "PlanType"=\'once\' '
+                'AND COALESCE("G2BulkCatalogueName",\'\') NOT ILIKE \'Level Up Package%\' '
+                'FOR UPDATE',
                 (int(gem_package_id),),
             )
             package = cur.fetchone()
@@ -4080,6 +4083,12 @@ def ensure_admin_schema():
         '''INSERT INTO "BotSettings" ("Key","Value","UpdatedAt")
            VALUES ('credential_admin_share_percent','40',now())
            ON CONFLICT ("Key") DO NOTHING''',
+        # لول‌آپ با ایدی دیگر فروخته نمی‌شود.
+        '''UPDATE "GemPackages" SET "IsAvailable"=false, "IsActive"=false
+           WHERE "PurchaseType"='by_id'
+             AND ("PlanType"='levelup'
+               OR COALESCE("G2BulkCatalogueName",'') ILIKE 'Level Up Package%'
+               OR "Amount" IN (6,10,15,20,25,30))''',
         '''CREATE INDEX IF NOT EXISTS idx_payment_attempts_status_created
            ON "PaymentAttempts" ("Status", "CreatedAt" DESC)''',
         '''CREATE INDEX IF NOT EXISTS idx_payment_attempts_order
@@ -6320,15 +6329,28 @@ def delete_simple_record(table, record_id):
         return cur.rowcount > 0
 
 
+def disable_levelup_by_id_packages():
+    """لول‌آپ با ایدی را از فهرست فروش ربات برمی‌دارد."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            'UPDATE "GemPackages" SET "IsAvailable"=false, "IsActive"=false '
+            'WHERE "PurchaseType"=\'by_id\' '
+            'AND ("PlanType"=\'levelup\' '
+            ' OR COALESCE("G2BulkCatalogueName",\'\') ILIKE \'Level Up Package%\' '
+            ' OR "Amount" IN (6,10,15,20,25,30))'
+        )
+        conn.commit()
+        return int(cur.rowcount or 0)
+
+
 def sync_gem_prices():
     """کاتالوگ تاییدشده را یک‌بار همگام کن و سپس قیمت‌های ادمین را حفظ کن."""
+    try:
+        disable_levelup_by_id_packages()
+    except Exception:
+        _LOG.exception('disable levelup by_id packages failed')
+    # لول‌آپ با ایدی عمداً در کاتالوگ نیست.
     catalogue = (
-        ('🎯 لول‌آپ سطح 6', 6, 65_000, 'Level Up Package - Level 6'),
-        ('🎯 لول‌آپ سطح 10', 10, 110_000, 'Level Up Package - Level 10'),
-        ('🎯 لول‌آپ سطح 15', 15, 110_000, 'Level Up Package - Level 15'),
-        ('🎯 لول‌آپ سطح 20', 20, 110_000, 'Level Up Package - Level 20'),
-        ('🎯 لول‌آپ سطح 25', 25, 110_000, 'Level Up Package - Level 25'),
-        ('🎯 لول‌آپ سطح 30', 30, 172_000, 'Level Up Package - Level 30'),
         ('💎 110 جم', 110, 191_000, '110'),
         ('💎 231 جم', 231, 382_000, '231'),
         ('📅 بسته هفتگی', 90_001, 430_000, 'Weekly Membership'),
@@ -6561,6 +6583,11 @@ def sync_gem_prices_daily(_force=False):
     except Exception:
         _LOG.warning("gem price sync skipped: DB unavailable")
         return 0
+
+    try:
+        disable_levelup_by_id_packages()
+    except Exception:
+        _LOG.exception('disable levelup by_id packages failed')
 
     # بررسی آخرین اجرا
     try:
