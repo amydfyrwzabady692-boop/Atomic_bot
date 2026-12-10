@@ -2039,8 +2039,7 @@ async def start_discount_code(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await query.edit_message_text(
         f"🏷 *کد تخفیف — سفارش `#{order_id}`*\n"
         f"━━━━━━━━━━━━━━━\n"
-        f"کد تخفیف خودت را ارسال کن:\n"
-        f"_(مثلاً `Barfim`)_",
+        f"اگر کد تخفیف داری، همین‌جا بفرست:",
         parse_mode='Markdown',
         reply_markup=_discount_prompt_keyboard(order_id),
     )
@@ -2112,7 +2111,7 @@ async def discount_code_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     if info.get('remaining_uses') is not None:
         rem_line = f"🔢 باقیمانده استفاده از این کد برای شما: *{info['remaining_uses']}* سفارش\n"
     await message.reply_text(
-        f"✅ *کد تخفیف `{info['code']}` ({info['percent']}٪) اعمال شد!*\n"
+        f"✅ *تخفیف {info['percent']}٪ اعمال شد.*\n"
         f"━━━━━━━━━━━━━━━\n"
         f"سفارش `#{order_id}`\n"
         f"مبلغ قبل از تخفیف: {info['total']:,} تومان\n"
