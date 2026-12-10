@@ -333,11 +333,11 @@ async def credential_multi_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE
 
 async def credential_multi_buy_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
     selected_ids = ctx.user_data.get('selected_levelup_ids', [])
     if not selected_ids:
-        await query.answer('لطفاً حداقل یک پک انتخاب کنید.', alert=True)
+        await query.answer('لطفاً حداقل یک پک انتخاب کنید.', show_alert=True)
         return ConversationHandler.END
+    await query.answer()
 
     if not is_configured():
         await query.edit_message_text(

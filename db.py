@@ -298,7 +298,7 @@ def create_gem_order_atomic(user_db_id, gem_package_id, expected_price, *,
                 'FROM "GemPackages" WHERE "Id"=%s AND "IsActive"=true '
                 'AND "IsAvailable"=true AND "PurchaseType"=\'by_id\' '
                 'AND "PlanType"=\'once\' '
-                'AND COALESCE("G2BulkCatalogueName",\'\') NOT ILIKE \'Level Up Package%\' '
+                'AND COALESCE("G2BulkCatalogueName",\'\') NOT ILIKE \'Level Up Package%%\' '
                 'FOR UPDATE',
                 (int(gem_package_id),),
             )

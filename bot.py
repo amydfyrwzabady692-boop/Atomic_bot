@@ -1074,7 +1074,7 @@ def main():
         credential_multi_toggle, pattern=r'^cred_toggle_(?:\d+|all)$'
     ))
     app.add_handler(CallbackQueryHandler(
-        lambda u, c: u.callback_query.answer('لطفاً حداقل یک پک انتخاب کنید.', alert=True),
+        lambda u, c: u.callback_query.answer('لطفاً حداقل یک پک انتخاب کنید.', show_alert=True),
         pattern=r'^cred_multi_noop$'
     ))
     app.add_handler(CallbackQueryHandler(show_gem, pattern=r'^gem_\d+$'))
