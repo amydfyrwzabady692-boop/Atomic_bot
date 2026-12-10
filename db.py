@@ -4016,6 +4016,9 @@ def ensure_admin_schema():
             "CreatedAt" TIMESTAMPTZ NOT NULL DEFAULT now()
         )''',
         '''ALTER TABLE "PromoCodes" ADD COLUMN IF NOT EXISTS "MaxUsesPerUser" INTEGER NOT NULL DEFAULT 0''',
+        '''ALTER TABLE "PromoCodes" ADD COLUMN IF NOT EXISTS "ExpiresAt" TIMESTAMPTZ''',
+        '''UPDATE "PromoCodes" SET "ExpiresAt"=now()+interval '7 days'
+           WHERE UPPER("Code")='BARFIM' AND "ExpiresAt" IS NULL''',
         '''CREATE TABLE IF NOT EXISTS "PromoCodeUsages" (
             "Id" SERIAL PRIMARY KEY,
             "PromoCodeId" INTEGER NOT NULL REFERENCES "PromoCodes"("Id") ON DELETE CASCADE,
@@ -6379,13 +6382,16 @@ def apply_discount_code_to_order(order_id, code_raw, *, user_db_id, telegram_id)
             total = int(row[3])
             cur.execute(
                 'SELECT "Id","Code","CodeType","Value","MaxUses","UsedCount",'
-                '"IsActive",COALESCE("MaxUsesPerUser",0) '
+                '"IsActive",COALESCE("MaxUsesPerUser",0),'
+                'COALESCE("ExpiresAt"<=now(),false) '
                 'FROM "PromoCodes" WHERE UPPER("Code")=%s FOR UPDATE',
                 (code,),
             )
             promo = cur.fetchone()
             if not promo or not promo[6] or str(promo[2] or '').lower() != 'discount':
                 return False, None, 'کد تخفیف معتبر یا فعال نیست.'
+            if promo[8]:
+                return False, None, 'این کد تخفیف منقضی شده است.'
             promo_id = int(promo[0])
             promo_code = str(promo[1])
             percent = int(promo[3] or 0)

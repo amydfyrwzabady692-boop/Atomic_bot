@@ -24,6 +24,10 @@ class BotDiscountWiringTests(unittest.TestCase):
         bot_src = (root / 'bot.py').read_text(encoding='utf-8')
         self.assertIn("'BARFIM','discount',2,0,5,true", db_src)
         self.assertIn('def apply_discount_code_to_order', db_src)
+        self.assertIn('ADD COLUMN IF NOT EXISTS "ExpiresAt" TIMESTAMPTZ', db_src)
+        self.assertIn("interval '7 days'", db_src)
+        self.assertIn('COALESCE("ExpiresAt"<=now(),false)', db_src)
+        self.assertIn('این کد تخفیف منقضی شده است.', db_src)
         self.assertIn('pay_disc_\\d+', bot_src)
         self.assertIn('discount_code_text', bot_src)
 
