@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from telegram import Update
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     ContextTypes, ConversationHandler, MessageHandler,
     CallbackQueryHandler, filters,
@@ -35,6 +35,7 @@ from db import (
     get_gift_card_order, get_star_order, auto_delivery_user_text,
     resolve_late_zarinpal_recovery, credit_verified_gateway_to_wallet,
     list_pending_zarinpal_orders, list_pending_zarinpal_wallet_charges,
+    apply_discount_code_to_order, order_discount_info,
 )
 from payments import request_payment, verify_payment, verify_payment_detailed
 from admin_notify import notify_admin, notify_credential_admins, is_admin
@@ -158,16 +159,19 @@ async def _edit_review_message(query, text, reply_markup=None, parse_mode=None):
 def _order_pay_keyboard(order_id, db_id=None):
     order = get_order(order_id)
     if not order:
-        return pay_method_keyboard(order_id, can_wallet=False)
+        return pay_method_keyboard(order_id, can_wallet=False, show_discount=False)
     remaining = get_order_payable(order_id)
     # همیشه از صاحب سفارش بخوان تا db_id کهنه باعث مخفی شدن دکمه نشود
     owner_id = db_id or order[1]
     bal = int(get_wallet_balance(owner_id) or 0)
+    disc, wpaid, has_auth, status = order_discount_info(order_id)
+    can_disc = (status == 'pending' and disc == 0 and wpaid == 0 and not has_auth and remaining > 0)
     return pay_method_keyboard(
         order_id,
         can_wallet=remaining > 0,
         wallet_balance=bal,
         remaining=remaining,
+        show_discount=can_disc,
     )
 
 
@@ -2001,3 +2005,124 @@ async def sweep_pending_zarinpal(bot, limit=50):
             await process_zarinpal_wallet_callback(bot, authority, True)
         except Exception:
             log.exception('pending wallet sweep failed authority=%s', authority)
+
+
+def _discount_prompt_keyboard(order_id):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton('↩️ بازگشت به انتخاب پرداخت', callback_data=f'pay_disc_back_{order_id}')],
+    ])
+
+
+async def start_discount_code(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """دکمه «🏷 کد تخفیف» در صفحه انتخاب روش پرداخت."""
+    query = update.callback_query
+    order_id = int(query.data.rsplit('_', 1)[-1])
+    db_id, order = await _order_for_user(update, ctx, order_id)
+    if not order:
+        await query.answer()
+        await query.edit_message_text('❌ این سفارش پیدا نشد یا متعلق به شما نیست.')
+        return
+    disc, wpaid, has_auth, status = await asyncio.to_thread(order_discount_info, order_id)
+    if status != 'pending':
+        await query.answer()
+        await query.edit_message_text('❌ این سفارش دیگر در انتظار پرداخت نیست.')
+        return
+    if disc > 0:
+        await query.answer('برای این سفارش قبلاً تخفیف اعمال شده است.', show_alert=True)
+        return
+    if wpaid > 0 or has_auth:
+        await query.answer('کد تخفیف باید قبل از شروع پرداخت وارد شود.', show_alert=True)
+        return
+
+    await query.answer()
+    ctx.user_data['await_discount_order'] = order_id
+    await query.edit_message_text(
+        f"🏷 *کد تخفیف — سفارش `#{order_id}`*\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"کد تخفیف خودت را ارسال کن:\n"
+        f"_(مثلاً `Barfim`)_",
+        parse_mode='Markdown',
+        reply_markup=_discount_prompt_keyboard(order_id),
+    )
+
+
+async def discount_code_back(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """بازگشت از ورودی کد تخفیف به انتخاب روش پرداخت."""
+    query = update.callback_query
+    await query.answer()
+    ctx.user_data.pop('await_discount_order', None)
+    order_id = int(query.data.rsplit('_', 1)[-1])
+    db_id, order = await _order_for_user(update, ctx, order_id)
+    if not order:
+        await query.edit_message_text('❌ سفارش پیدا نشد.')
+        return
+    remaining = await asyncio.to_thread(get_order_payable, order_id)
+    bal = await asyncio.to_thread(get_wallet_balance, db_id)
+    kb = await asyncio.to_thread(_order_pay_keyboard, order_id, db_id)
+    await query.edit_message_text(
+        f"✦ *انتخاب روش پرداخت*\n"
+        f"سفارش `#{order_id}`\n"
+        f"┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n"
+        f"مبلغ قابل پرداخت: *{remaining:,}* تومان\n"
+        f"موجودی کیف پول: *{int(bal or 0):,}* ت\n"
+        f"┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n"
+        f"روش را انتخاب کن:",
+        parse_mode='Markdown',
+        reply_markup=kb,
+    )
+
+
+async def discount_code_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
+    """دریافت متن کد تخفیف از text_router وقتی کاربر در مرحله پرداخت دکمه کد تخفیف را زده."""
+    order_id = ctx.user_data.get('await_discount_order')
+    if not order_id:
+        return False
+    message = update.message
+    user = update.effective_user
+    if not message or not user:
+        return False
+    code_raw = (message.text or '').strip()
+    if not code_raw:
+        return False
+
+    db_id, _ = await asyncio.to_thread(
+        get_or_create_user,
+        user.id, user.first_name or '', user.last_name or '', user.username or '',
+    )
+    ok, info, err = await asyncio.to_thread(
+        apply_discount_code_to_order,
+        order_id, code_raw, user_db_id=db_id, telegram_id=user.id,
+    )
+    if not ok or not info:
+        await message.reply_text(
+            f"❌ {err or 'کد تخفیف معتبر نیست.'}\n"
+            f"اگر کد دیگری داری بفرست یا به انتخاب پرداخت برگرد:",
+            reply_markup=_discount_prompt_keyboard(order_id),
+        )
+        return True
+
+    ctx.user_data.pop('await_discount_order', None)
+    pending = ctx.user_data.get('pending_order')
+    if isinstance(pending, dict) and pending.get('order_id') == order_id:
+        pending['total'] = info['net_total']
+
+    bal = int(await asyncio.to_thread(get_wallet_balance, db_id) or 0)
+    kb = await asyncio.to_thread(_order_pay_keyboard, order_id, db_id)
+    rem_line = ''
+    if info.get('remaining_uses') is not None:
+        rem_line = f"🔢 باقیمانده استفاده از این کد برای شما: *{info['remaining_uses']}* سفارش\n"
+    await message.reply_text(
+        f"✅ *کد تخفیف `{info['code']}` ({info['percent']}٪) اعمال شد!*\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"سفارش `#{order_id}`\n"
+        f"مبلغ قبل از تخفیف: {info['total']:,} تومان\n"
+        f"🏷 تخفیف: *-{info['discount']:,} تومان*\n"
+        f"💰 مبلغ قابل پرداخت: *{info['net_total']:,} تومان*\n"
+        f"{rem_line}"
+        f"موجودی کیف پول: *{bal:,}* ت\n"
+        f"┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n"
+        f"حالا روش پرداخت را انتخاب کن:",
+        parse_mode='Markdown',
+        reply_markup=kb,
+    )
+    return True

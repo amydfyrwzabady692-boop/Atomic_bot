@@ -4015,6 +4015,21 @@ def ensure_admin_schema():
             "IsActive" BOOLEAN NOT NULL DEFAULT true,
             "CreatedAt" TIMESTAMPTZ NOT NULL DEFAULT now()
         )''',
+        '''ALTER TABLE "PromoCodes" ADD COLUMN IF NOT EXISTS "MaxUsesPerUser" INTEGER NOT NULL DEFAULT 0''',
+        '''CREATE TABLE IF NOT EXISTS "PromoCodeUsages" (
+            "Id" SERIAL PRIMARY KEY,
+            "PromoCodeId" INTEGER NOT NULL REFERENCES "PromoCodes"("Id") ON DELETE CASCADE,
+            "OrderId" INTEGER UNIQUE NOT NULL REFERENCES "Orders"("Id") ON DELETE CASCADE,
+            "UserId" INTEGER NOT NULL,
+            "TelegramId" VARCHAR(64) NOT NULL DEFAULT '',
+            "DiscountAmount" INTEGER NOT NULL DEFAULT 0,
+            "CreatedAt" TIMESTAMPTZ NOT NULL DEFAULT now()
+        )''',
+        '''CREATE INDEX IF NOT EXISTS idx_promo_usages_code_user
+           ON "PromoCodeUsages" ("PromoCodeId", "UserId")''',
+        '''INSERT INTO "PromoCodes" ("Code","CodeType","Value","MaxUses","MaxUsesPerUser","IsActive")
+           VALUES ('BARFIM','discount',2,0,5,true)
+           ON CONFLICT ("Code") DO NOTHING''',
         '''CREATE TABLE IF NOT EXISTS "PaymentReceipts" (
             "Id" SERIAL PRIMARY KEY,
             "OrderId" INTEGER REFERENCES "Orders"("Id") ON DELETE CASCADE,
@@ -6317,6 +6332,126 @@ def add_promo_code(code, code_type, value, max_uses=1):
         result = cur.fetchone()[0]
         conn.commit()
         return result
+
+
+def order_discount_info(order_id):
+    """(discount_amount, wallet_paid, has_authority, status) برای سفارش."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            'SELECT COALESCE("DiscountAmount",0), COALESCE("WalletPaid",0), '
+            'COALESCE("PaymentAuthority",\'\'), COALESCE("Status",\'\') '
+            'FROM "Orders" WHERE "Id"=%s',
+            (int(order_id),),
+        )
+        row = cur.fetchone()
+        if not row:
+            return 0, 0, False, ''
+        return int(row[0] or 0), int(row[1] or 0), bool(str(row[2] or '').strip()), str(row[3] or '')
+
+
+def apply_discount_code_to_order(order_id, code_raw, *, user_db_id, telegram_id):
+    """اعتبارسنجی و اعمال اتمی کد تخفیف روی سفارش در انتظار پرداخت.
+
+    خروجی: (ok, info_dict_or_none, error_message_or_none)
+    """
+    code = str(code_raw or '').strip().upper()
+    if not code or len(code) > 80:
+        return False, None, 'کد تخفیف معتبر نیست.'
+    tg_str = str(telegram_id or '').strip()
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            row, _net, _payable = _locked_order_financials(cur, order_id)
+            if not valid_owner(
+                row[1], row[2], user_db_id=user_db_id, telegram_id=telegram_id
+            ):
+                return False, None, 'این سفارش متعلق به شما نیست.'
+            if row[6] != 'pending' or row[10]:
+                return False, None, 'این سفارش دیگر قابل ویرایش نیست.'
+            if row[11]:
+                return False, None, 'مهلت پرداخت این سفارش تمام شده است.'
+            if row[8]:
+                return False, None, 'برای این سفارش لینک درگاه ساخته شده است؛ ابتدا سفارش جدید ثبت کن.'
+            if int(row[5] or 0) > 0:
+                return False, None, 'بخشی از این سفارش از کیف پول پرداخت شده؛ کد تخفیف قبل از پرداخت وارد می‌شود.'
+            if int(row[4] or 0) > 0:
+                return False, None, 'برای این سفارش قبلاً تخفیف اعمال شده است.'
+
+            total = int(row[3])
+            cur.execute(
+                'SELECT "Id","Code","CodeType","Value","MaxUses","UsedCount",'
+                '"IsActive",COALESCE("MaxUsesPerUser",0) '
+                'FROM "PromoCodes" WHERE UPPER("Code")=%s FOR UPDATE',
+                (code,),
+            )
+            promo = cur.fetchone()
+            if not promo or not promo[6] or str(promo[2] or '').lower() != 'discount':
+                return False, None, 'کد تخفیف معتبر یا فعال نیست.'
+            promo_id = int(promo[0])
+            promo_code = str(promo[1])
+            percent = int(promo[3] or 0)
+            max_uses = int(promo[4] or 0)
+            max_per_user = int(promo[7] or 0)
+            if percent <= 0 or percent >= 100:
+                return False, None, 'درصد این کد تخفیف معتبر نیست.'
+
+            if max_uses > 0:
+                cur.execute(
+                    'SELECT COUNT(*) FROM "PromoCodeUsages" u '
+                    'JOIN "Orders" o ON o."Id"=u."OrderId" '
+                    'WHERE u."PromoCodeId"=%s AND o."Status" NOT IN (\'canceled\',\'expired\')',
+                    (promo_id,),
+                )
+                global_used = int(cur.fetchone()[0] or 0)
+                if global_used >= max_uses:
+                    return False, None, 'ظرفیت استفاده از این کد تخفیف تکمیل شده است.'
+
+            user_used = 0
+            if max_per_user > 0:
+                cur.execute(
+                    'SELECT COUNT(*) FROM "PromoCodeUsages" u '
+                    'JOIN "Orders" o ON o."Id"=u."OrderId" '
+                    'WHERE u."PromoCodeId"=%s '
+                    'AND (u."UserId"=%s OR (u."TelegramId"<>\'\' AND u."TelegramId"=%s)) '
+                    'AND o."Status" NOT IN (\'canceled\',\'expired\')',
+                    (promo_id, int(user_db_id), tg_str),
+                )
+                user_used = int(cur.fetchone()[0] or 0)
+                if user_used >= max_per_user:
+                    return False, None, (
+                        f'سقف استفاده از این کد ({max_per_user} سفارش برای هر کاربر) تکمیل شده است.'
+                    )
+
+            discount = int(total * percent // 100)
+            if discount <= 0 or discount >= total:
+                return False, None, 'تخفیف برای این مبلغ قابل اعمال نیست.'
+
+            cur.execute(
+                'UPDATE "Orders" SET "DiscountAmount"=%s WHERE "Id"=%s',
+                (discount, int(order_id)),
+            )
+            cur.execute(
+                'INSERT INTO "PromoCodeUsages" '
+                '("PromoCodeId","OrderId","UserId","TelegramId","DiscountAmount") '
+                'VALUES (%s,%s,%s,%s,%s)',
+                (promo_id, int(order_id), int(user_db_id), tg_str, discount),
+            )
+            cur.execute(
+                'UPDATE "PromoCodes" SET "UsedCount"="UsedCount"+1 WHERE "Id"=%s',
+                (promo_id,),
+            )
+            conn.commit()
+            remaining_uses = max(0, max_per_user - (user_used + 1)) if max_per_user > 0 else None
+            return True, {
+                'code': promo_code,
+                'percent': percent,
+                'discount': discount,
+                'total': total,
+                'net_total': total - discount,
+                'remaining_uses': remaining_uses,
+                'max_per_user': max_per_user,
+            }, None
+    except ValueError as e:
+        return False, None, str(e)
 
 
 def delete_simple_record(table, record_id):

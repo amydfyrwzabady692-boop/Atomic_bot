@@ -578,7 +578,7 @@ def _is_zp_enabled():
         return False
 
 
-def pay_method_keyboard(order_id, can_wallet=True, wallet_balance=0, remaining=None):
+def pay_method_keyboard(order_id, can_wallet=True, wallet_balance=0, remaining=None, show_discount=True):
     """همیشه دکمه کیف پول را نشان بده (حتی با موجودی صفر) تا کاربر بداند این روش هست."""
     bal = int(wallet_balance or 0)
     rem = int(remaining) if remaining is not None else None
@@ -598,6 +598,8 @@ def pay_method_keyboard(order_id, can_wallet=True, wallet_balance=0, remaining=N
             f'pay_wallet_{order_id}',
             appearance.icon_for('b.pay.wal', 'b.menu.wal'),
         )])
+    if show_discount and (rem is None or rem > 0):
+        rows.append([InlineKeyboardButton('🏷 کد تخفیف', callback_data=f'pay_disc_{order_id}')])
     rows.append([InlineKeyboardButton('انصراف', callback_data=f'cancel_order_{order_id}')])
     return InlineKeyboardMarkup(rows)
 

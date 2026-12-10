@@ -51,6 +51,7 @@ from handlers.payment import (
     admin_approve, admin_reject,
     admin_review_order_prompt, admin_review_order_back,
     sweep_pending_zarinpal,
+    start_discount_code, discount_code_back, discount_code_text,
 )
 from handlers.wallet import (
     wallet_menu, wallet_charge_preset, wallet_check, wallet_conversation_handler,
@@ -199,8 +200,11 @@ async def text_router(update, ctx):
     # اگر ادمین در حالت پاسخ/جستجو نیست، منوی عادی
     action = appearance.menu_action(message.text)
     if action:
-        # دکمهٔ منو همیشه برنده است، حتی اگر منتظر کد پیگیری بودیم.
+        # دکمهٔ منو همیشه برنده است، حتی اگر منتظر کد پیگیری یا کد تخفیف بودیم.
         ctx.user_data.pop('await_track', None)
+        ctx.user_data.pop('await_discount_order', None)
+    elif await discount_code_text(update, ctx):
+        return
     elif await track_text(update, ctx):
         return
     handler = MENU_ACTIONS.get(action) if action else None
@@ -1093,6 +1097,8 @@ def main():
     app.add_handler(CallbackQueryHandler(check_zarinpal, pattern=r'^zp_check_\d+$'))
     app.add_handler(CallbackQueryHandler(start_card, pattern=r'^pay_card_\d+$'))
     app.add_handler(CallbackQueryHandler(pay_wallet, pattern=r'^pay_wallet_\d+$'))
+    app.add_handler(CallbackQueryHandler(start_discount_code, pattern=r'^pay_disc_\d+$'))
+    app.add_handler(CallbackQueryHandler(discount_code_back, pattern=r'^pay_disc_back_\d+$'))
     app.add_handler(CallbackQueryHandler(change_payment_method, pattern=r'^change_pay_\d+$'))
     app.add_handler(CallbackQueryHandler(cancel_order, pattern=r'^cancel_order_\d+$'))
     app.add_handler(CallbackQueryHandler(admin_approve, pattern=r'^admin_ok_\d+$'))
